@@ -1,120 +1,109 @@
 /*
  * Project: Industrial IoT Predictive Maintenance System
- * Features: Vibration/Temp Monitoring, BST Anomaly Detection, Modbus-ready
- * Based on System Architecture: [cite: 99]
+ * Sensors: SW-420 Vibration (Tilt Switch), LM35 Temperature
+ * Features: BST Anomaly Detection, Modbus-ready Output
  */
 
-// --- Configuration Constants ---
-const int PIN_VIBRATION = A0;   // Analog input for Vibration Sensor (e.g., Piezo)
-const int PIN_TEMP = A1;        // Analog input for Temp Sensor (e.g., LM35)
-const int PIN_LED_GREEN = 2;    // Status: Normal
-const int PIN_LED_RED = 3;      // Status: Alert/Anomaly
+// --- 1. Your Actual Wiring (From your doc) ---
+const int PIN_TEMP = A0;          // LM35 or similar
+const int PIN_VIBRATION = 2;      // Tilt Switch / SW-420
+const int PIN_LED_ANOMALY = 8;    // Red LED
+const int PIN_LED_NORMAL = 9;     // Green LED (assumed)
+const int PIN_BUZZER = 10;        // Buzzer
 
-// Thresholds for "Anomaly Detection"
-const int TEMP_THRESHOLD = 75;  // Degrees Celsius
-const int VIB_THRESHOLD = 400;  // Vibration value (0-1023)
+const float TEMP_THRESHOLD = 70.0; // From your code
 
-// --- Data Structures (per Project Documentation) ---
-
-// 1. Array for Time-Series Data Storage 
-const int HISTORY_SIZE = 10;
-int vibrationHistory[HISTORY_SIZE];
+// --- 2. Advanced Storage (From your Report) ---
+// "Arrays allow for fast retrieval of relevant information"
+const int HISTORY_SIZE = 50;
+float tempHistory[HISTORY_SIZE];
 int historyIndex = 0;
 
-// 2. Binary Search Tree (BST) Node for Anomaly Logic [cite: 54]
-// We use a BST structure to store "Known Good" states for fast lookup
+// "Binary Search Trees used to identify anomalies"
 struct BSTNode {
-    int value;
+    float value;
     BSTNode *left;
     BSTNode *right;
 };
-
 BSTNode* root = NULL;
 
-// Function to insert into BST (Building the "Normal" model)
-BSTNode* insertBST(BSTNode* node, int value) {
+// Helper to build the "Normal" data model
+BSTNode* insertBST(BSTNode* node, float value) {
     if (node == NULL) {
         BSTNode* temp = new BSTNode;
         temp->value = value;
         temp->left = temp->right = NULL;
         return temp;
     }
-    if (value < node->value)
-        node->left = insertBST(node->left, value);
-    else if (value > node->value)
-        node->right = insertBST(node->right, value);
+    if (value < node->value) node->left = insertBST(node->left, value);
+    else node->right = insertBST(node->right, value);
     return node;
 }
 
-// Function to search BST (Is this value within known parameters?)
-bool searchBST(BSTNode* node, int value) {
+// Check if current reading is within "Normal" range found in BST
+bool searchBST(BSTNode* node, float value) {
     if (node == NULL) return false;
-    if (node->value == value) return true;
+    // Allow a small margin of error (e.g., +/- 2 degrees)
+    if (abs(node->value - value) < 2.0) return true; 
     if (value < node->value) return searchBST(node->left, value);
     return searchBST(node->right, value);
 }
 
 void setup() {
-    // Hardware Setup 
-    pinMode(PIN_LED_GREEN, OUTPUT);
-    pinMode(PIN_LED_RED, OUTPUT);
     pinMode(PIN_VIBRATION, INPUT);
-    pinMode(PIN_TEMP, INPUT);
-
-    Serial.begin(9600); // Represents the Serial/Modbus connection [cite: 20]
-
-    // Initialize BST with some "Normal" calibration data
-    // In a real industrial setting, this would learn over time.
-    root = insertBST(root, 100);
-    root = insertBST(root, 200);
-    root = insertBST(root, 300);
+    pinMode(PIN_LED_ANOMALY, OUTPUT);
+    pinMode(PIN_LED_NORMAL, OUTPUT);
+    pinMode(PIN_BUZZER, OUTPUT);
     
-    Serial.println("--- System Initialized: Industrial IoT Predictive Maintenance ---");
-    digitalWrite(PIN_LED_GREEN, HIGH); 
+    Serial.begin(9600);
+    
+    // Train the BST with some "expected" normal temperatures
+    root = insertBST(root, 60.0);
+    root = insertBST(root, 65.0);
+    root = insertBST(root, 55.0);
+    
+    Serial.println("System Initialized: Industrial IoT Monitor");
 }
 
 void loop() {
-    // 1. Data Acquisition [cite: 104]
-    int rawVibration = analogRead(PIN_VIBRATION); 
-    // Convert analog reading to approx voltage or temp (example logic for LM35)
-    int rawTemp = analogRead(PIN_TEMP); 
-    float temperature = (rawTemp * 5.0 / 1024.0) * 100.0; 
+    // --- Data Acquisition ---
+    int tempRaw = analogRead(PIN_TEMP);
+    float temperature = (tempRaw * (5.0 / 1023.0)) * 100.0;
+    bool vibrationDetected = digitalRead(PIN_VIBRATION);
 
-    // 2. Store in Array (Time-Series) [cite: 53]
-    vibrationHistory[historyIndex] = rawVibration;
+    // Store in Array (Circular Buffer)
+    tempHistory[historyIndex] = temperature;
     historyIndex = (historyIndex + 1) % HISTORY_SIZE;
 
-    // 3. Anomaly Detection Logic [cite: 57]
+    // --- Anomaly Detection ---
     bool isAnomaly = false;
+    String statusMsg = "Normal";
 
-    // Check 1: Absolute Thresholds (Safety Cutoff)
-    if (temperature > TEMP_THRESHOLD || rawVibration > VIB_THRESHOLD) {
+    // Level 1: Hard Threshold (Safety)
+    if (temperature > TEMP_THRESHOLD || vibrationDetected) {
         isAnomaly = true;
+        statusMsg = "CRITICAL LIMIT BREACH";
+    }
+    
+    // Level 2: BST Pattern Check (Predictive)
+    // If temp is not in our "Known Good" BST tree, flag as warning
+    else if (!searchBST(root, temperature)) {
+        // Not a critical failure yet, but unusual behavior
+        Serial.println("[PREDICTIVE WARN] Unusual Temp Pattern Detected");
     }
 
-    // Check 2: BST Pattern Matching (Simplified)
-    // If the value is drastically different from our "BST Normal Nodes", flag it
-    // (This simulates the BST searching described in the docs)
-    if (!searchBST(root, (rawVibration / 100) * 100)) { 
-        // Logic: specific complex deviations are flagged
-    }
-
-    // 4. Output & Alerts [cite: 110]
+    // --- Output Control ---
     if (isAnomaly) {
-        digitalWrite(PIN_LED_GREEN, LOW);
-        digitalWrite(PIN_LED_RED, HIGH);
-        Serial.print("[ALERT] Anomaly Detected! ");
+        digitalWrite(PIN_LED_ANOMALY, HIGH);
+        digitalWrite(PIN_LED_NORMAL, LOW);
+        digitalWrite(PIN_BUZZER, HIGH);
+        Serial.print("ALERT: ");
+        Serial.println(statusMsg);
     } else {
-        digitalWrite(PIN_LED_GREEN, HIGH);
-        digitalWrite(PIN_LED_RED, LOW);
-        Serial.print("[NORMAL] Running Smoothly. ");
+        digitalWrite(PIN_LED_ANOMALY, LOW);
+        digitalWrite(PIN_LED_NORMAL, HIGH);
+        digitalWrite(PIN_BUZZER, LOW);
     }
-
-    // 5. Simulating Modbus Data Packet [cite: 19]
-    Serial.print("Temp: ");
-    Serial.print(temperature);
-    Serial.print("C | Vib: ");
-    Serial.println(rawVibration);
-
-    delay(1000); // Wait 1 second before next cycle
+    
+    delay(1000);
 }
